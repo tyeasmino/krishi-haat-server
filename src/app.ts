@@ -2,6 +2,8 @@ import cors from "cors";
 import express, { type Express, type Request, type Response } from "express";
 import { toNodeHandler } from "better-auth/node";
 import { getAllowedOrigins } from "./config/origins.ts";
+import { attachAuthUser } from "./middlewares/auth.ts";
+import { errorHandler, notFound } from "./middlewares/errorHandler.ts";
 import { auth } from "./modules/auth/auth.ts";
 import router from "./routes/index.ts";
 
@@ -31,6 +33,9 @@ app.all("/api/auth/*splat", toNodeHandler(auth));
 
 app.use(express.json());
 
+// Attach Better Auth session user (if present) for all API routes.
+app.use(attachAuthUser);
+
 app.use("/api/v1", router);
 
 app.get("/", (_req: Request, res: Response) => {
@@ -43,5 +48,8 @@ app.get("/", (_req: Request, res: Response) => {
 app.get("/health", (_req: Request, res: Response) => {
   res.status(200).json({ success: true, status: "ok" });
 });
+
+app.use(notFound);
+app.use(errorHandler);
 
 export default app;
