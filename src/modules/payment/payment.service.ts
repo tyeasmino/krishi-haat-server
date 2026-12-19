@@ -1,9 +1,7 @@
-import paymentController from "./payment.controller.ts";
+import { db } from "../../config/db.ts";
 
 const loadAllPayments = async () => {
-  const cursor = paymentController.find();
-  const result = await cursor.toArray();
-  return result;
+  return db.collection("payments").find().toArray();
 };
 
 export default {

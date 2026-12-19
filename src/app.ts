@@ -1,12 +1,47 @@
+import cors from "cors";
 import express, { type Express, type Request, type Response } from "express";
+import { toNodeHandler } from "better-auth/node";
+import { getAllowedOrigins } from "./config/origins.ts";
+import { auth } from "./modules/auth/auth.ts";
 import router from "./routes/index.ts";
 
 const app: Express = express();
+const allowedOrigins = getAllowedOrigins();
+
+// CORS must run before the BetterAuth handler so preflight and credentialed
+// requests from the Next.js app succeed.
+app.use(
+  cors({
+    origin(origin, callback) {
+      // Allow server-to-server / same-origin / curl requests with no Origin header.
+      if (!origin || allowedOrigins.includes(origin)) {
+        callback(null, true);
+        return;
+      }
+      callback(null, false);
+    },
+    credentials: true,
+    methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allowedHeaders: ["Content-Type", "Authorization"],
+  }),
+);
+
+// Mount BetterAuth BEFORE express.json() so its handler can read the raw body.
+app.all("/api/auth/*splat", toNodeHandler(auth));
+
+app.use(express.json());
 
 app.use("/api/v1", router);
 
-app.get("/", (req: Request, res: Response) => {
-  res.send("Hello KrishiHaat!");
+app.get("/", (_req: Request, res: Response) => {
+  res.status(200).json({
+    success: true,
+    message: "KrishiHaat API is running.",
+  });
+});
+
+app.get("/health", (_req: Request, res: Response) => {
+  res.status(200).json({ success: true, status: "ok" });
 });
 
 export default app;
