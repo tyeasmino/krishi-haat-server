@@ -32,6 +32,8 @@ app.use(
 app.all("/api/auth/*splat", toNodeHandler(auth));
 
 app.use(express.json());
+// SSLCommerz posts form-encoded data to the callback routes.
+app.use(express.urlencoded({ extended: true }));
 
 // Attach Better Auth session user (if present) for all API routes.
 app.use(attachAuthUser);

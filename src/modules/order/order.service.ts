@@ -111,6 +111,26 @@ interface OperatorAgg {
   pendingVerification: number;
 }
 
+interface GroupCountAgg {
+  _id: string;
+  count: number;
+}
+
+interface MonthRevenueAgg {
+  _id: string;
+  revenue: number;
+  orders: number;
+}
+
+interface TopBatchAgg {
+  _id: ObjectId;
+  title: string;
+  image: string;
+  revenue: number;
+  kgSold: number;
+  orders: number;
+}
+
 const listMyOrders = async (actor: AuthUser) => {
   assertBuyer(actor);
   return orderCollection.find({ buyerEmail: actor.email }).sort({ createdAt: -1 }).toArray();
@@ -324,114 +344,231 @@ const markPaymentFailed = async (orderId: string) => {
 
 const getMyStats = async (actor: AuthUser) => {
   assertBuyer(actor);
-  const [agg] = await orderCollection
-    .aggregate<CountAgg>([
-      { $match: { buyerEmail: actor.email } },
-      {
-        $group: {
-          _id: null,
-          totalOrders: { $sum: 1 },
-          activeOrders: {
-            $sum: { $cond: [{ $in: ["$status", ["confirmed", "dispatched"]] }, 1, 0] },
-          },
-          totalKgPurchased: {
-            $sum: { $cond: [{ $eq: ["$paymentStatus", "paid"] }, "$quantityKg", 0] },
-          },
-          totalSpent: {
-            $sum: { $cond: [{ $eq: ["$paymentStatus", "paid"] }, "$totalAmount", 0] },
+  const [summaryAgg, statusAgg, monthlyAgg] = await Promise.all([
+    orderCollection
+      .aggregate<CountAgg>([
+        { $match: { buyerEmail: actor.email } },
+        {
+          $group: {
+            _id: null,
+            totalOrders: { $sum: 1 },
+            activeOrders: {
+              $sum: { $cond: [{ $in: ["$status", ["confirmed", "dispatched"]] }, 1, 0] },
+            },
+            totalKgPurchased: {
+              $sum: { $cond: [{ $eq: ["$paymentStatus", "paid"] }, "$quantityKg", 0] },
+            },
+            totalSpent: {
+              $sum: { $cond: [{ $eq: ["$paymentStatus", "paid"] }, "$totalAmount", 0] },
+            },
           },
         },
-      },
-    ])
-    .toArray();
+      ])
+      .toArray(),
+    orderCollection
+      .aggregate<GroupCountAgg>([
+        { $match: { buyerEmail: actor.email } },
+        { $group: { _id: "$status", count: { $sum: 1 } } },
+      ])
+      .toArray(),
+    orderCollection
+      .aggregate<MonthRevenueAgg>([
+        { $match: { buyerEmail: actor.email, paymentStatus: "paid" } },
+        {
+          $group: {
+            _id: { $dateToString: { format: "%Y-%m", date: "$createdAt" } },
+            revenue: { $sum: "$totalAmount" },
+            orders: { $sum: 1 },
+          },
+        },
+        { $sort: { _id: 1 } },
+        { $limit: 12 },
+      ])
+      .toArray(),
+  ]);
 
   return {
-    totalOrders: agg?.totalOrders ?? 0,
-    activeOrders: agg?.activeOrders ?? 0,
-    totalKgPurchased: agg?.totalKgPurchased ?? 0,
-    totalSpent: agg?.totalSpent ?? 0,
+    totalOrders: summaryAgg[0]?.totalOrders ?? 0,
+    activeOrders: summaryAgg[0]?.activeOrders ?? 0,
+    totalKgPurchased: summaryAgg[0]?.totalKgPurchased ?? 0,
+    totalSpent: summaryAgg[0]?.totalSpent ?? 0,
+    statusBreakdown: statusAgg.map((row) => ({ status: row._id, count: row.count })),
+    monthlySpend: monthlyAgg.map((row) => ({
+      month: row._id,
+      revenue: row.revenue,
+      orders: row.orders,
+    })),
   };
 };
 
 const getOperatorStats = async (actor: AuthUser) => {
   if (actor.role !== "operator") throw new AppError(403, "Only operators can view these stats.");
 
-  const [batchAgg] = await batchCollection
-    .aggregate<BatchStatsAgg>([
-      { $match: { operatorEmail: actor.email } },
-      {
-        $group: {
-          _id: null,
-          totalBatches: { $sum: 1 },
-          openBatches: { $sum: { $cond: [{ $eq: ["$status", "open"] }, 1, 0] } },
+  const [batchAgg, batchStatusAgg, orderAgg, monthlyAgg, topBatches] = await Promise.all([
+    batchCollection
+      .aggregate<BatchStatsAgg>([
+        { $match: { operatorEmail: actor.email } },
+        {
+          $group: {
+            _id: null,
+            totalBatches: { $sum: 1 },
+            openBatches: { $sum: { $cond: [{ $eq: ["$status", "open"] }, 1, 0] } },
+          },
         },
-      },
-    ])
-    .toArray();
-
-  const [orderAgg] = await orderCollection
-    .aggregate<RevenueAgg>([
-      {
-        $match: {
-          operatorEmail: actor.email,
-          paymentStatus: "paid",
-          status: { $in: ["confirmed", "dispatched", "delivered"] },
+      ])
+      .toArray(),
+    batchCollection
+      .aggregate<GroupCountAgg>([
+        { $match: { operatorEmail: actor.email } },
+        { $group: { _id: "$status", count: { $sum: 1 } } },
+      ])
+      .toArray(),
+    orderCollection
+      .aggregate<RevenueAgg>([
+        {
+          $match: {
+            operatorEmail: actor.email,
+            paymentStatus: "paid",
+            status: { $in: ["confirmed", "dispatched", "delivered"] },
+          },
         },
-      },
-      {
-        $group: {
-          _id: null,
-          totalKgSold: { $sum: "$quantityKg" },
-          totalRevenue: { $sum: "$totalAmount" },
+        {
+          $group: {
+            _id: null,
+            totalKgSold: { $sum: "$quantityKg" },
+            totalRevenue: { $sum: "$totalAmount" },
+          },
         },
-      },
-    ])
-    .toArray();
+      ])
+      .toArray(),
+    orderCollection
+      .aggregate<MonthRevenueAgg>([
+        {
+          $match: {
+            operatorEmail: actor.email,
+            paymentStatus: "paid",
+            status: { $in: ["confirmed", "dispatched", "delivered"] },
+          },
+        },
+        {
+          $group: {
+            _id: { $dateToString: { format: "%Y-%m", date: "$createdAt" } },
+            revenue: { $sum: "$totalAmount" },
+            orders: { $sum: 1 },
+          },
+        },
+        { $sort: { _id: 1 } },
+        { $limit: 12 },
+      ])
+      .toArray(),
+    orderCollection
+      .aggregate<TopBatchAgg>([
+        {
+          $match: {
+            operatorEmail: actor.email,
+            paymentStatus: "paid",
+            status: { $in: ["confirmed", "dispatched", "delivered"] },
+          },
+        },
+        {
+          $group: {
+            _id: "$batchId",
+            title: { $first: "$batchTitle" },
+            image: { $first: "$image" },
+            revenue: { $sum: "$totalAmount" },
+            kgSold: { $sum: "$quantityKg" },
+            orders: { $sum: 1 },
+          },
+        },
+        { $sort: { revenue: -1 } },
+        { $limit: 4 },
+      ])
+      .toArray(),
+  ]);
 
   return {
-    totalBatches: batchAgg?.totalBatches ?? 0,
-    openBatches: batchAgg?.openBatches ?? 0,
-    totalKgSold: orderAgg?.totalKgSold ?? 0,
-    totalRevenue: orderAgg?.totalRevenue ?? 0,
+    totalBatches: batchAgg[0]?.totalBatches ?? 0,
+    openBatches: batchAgg[0]?.openBatches ?? 0,
+    totalKgSold: orderAgg[0]?.totalKgSold ?? 0,
+    totalRevenue: orderAgg[0]?.totalRevenue ?? 0,
+    batchesByStatus: batchStatusAgg.map((row) => ({ status: row._id, count: row.count })),
+    monthlyRevenue: monthlyAgg.map((row) => ({
+      month: row._id,
+      revenue: row.revenue,
+      orders: row.orders,
+    })),
+    topBatches: topBatches.map((row) => ({
+      id: String(row._id),
+      title: row.title,
+      image: row.image,
+      revenue: row.revenue,
+      kgSold: row.kgSold,
+      orders: row.orders,
+    })),
   };
 };
 
 const getAdminOrderStats = async () => {
   const usersCollection = db.collection("user");
 
-  const [orderAgg] = await orderCollection
-    .aggregate<AdminRevenueAgg>([
-      {
-        $match: {
-          paymentStatus: "paid",
-          status: { $in: ["confirmed", "dispatched", "delivered"] },
-        },
-      },
-      {
-        $group: {
-          _id: null,
-          totalOrders: { $sum: 1 },
-          totalKgSold: { $sum: "$quantityKg" },
-          totalRevenue: { $sum: "$totalAmount" },
-        },
-      },
-    ])
-    .toArray();
-
-  const [operatorAgg] = await usersCollection
-    .aggregate<OperatorAgg>([
-      { $match: { role: "operator" } },
-      {
-        $group: {
-          _id: null,
-          totalOperators: { $sum: 1 },
-          pendingVerification: {
-            $sum: { $cond: [{ $eq: ["$isVerified", false] }, 1, 0] },
+  const [orderAgg, orderStatusAgg, monthlyAgg, categoryAgg, operatorAgg, roleAgg] =
+    await Promise.all([
+      orderCollection
+        .aggregate<AdminRevenueAgg>([
+          {
+            $match: {
+              paymentStatus: "paid",
+              status: { $in: ["confirmed", "dispatched", "delivered"] },
+            },
           },
-        },
-      },
-    ])
-    .toArray();
+          {
+            $group: {
+              _id: null,
+              totalOrders: { $sum: 1 },
+              totalKgSold: { $sum: "$quantityKg" },
+              totalRevenue: { $sum: "$totalAmount" },
+            },
+          },
+        ])
+        .toArray(),
+      orderCollection
+        .aggregate<GroupCountAgg>([{ $group: { _id: "$status", count: { $sum: 1 } } }])
+        .toArray(),
+      orderCollection
+        .aggregate<MonthRevenueAgg>([
+          { $match: { paymentStatus: "paid" } },
+          {
+            $group: {
+              _id: { $dateToString: { format: "%Y-%m", date: "$createdAt" } },
+              revenue: { $sum: "$totalAmount" },
+              orders: { $sum: 1 },
+            },
+          },
+          { $sort: { _id: 1 } },
+          { $limit: 12 },
+        ])
+        .toArray(),
+      batchCollection
+        .aggregate<GroupCountAgg>([{ $group: { _id: "$category", count: { $sum: 1 } } }])
+        .toArray(),
+      usersCollection
+        .aggregate<OperatorAgg>([
+          { $match: { role: "operator" } },
+          {
+            $group: {
+              _id: null,
+              totalOperators: { $sum: 1 },
+              pendingVerification: {
+                $sum: { $cond: [{ $eq: ["$isVerified", false] }, 1, 0] },
+              },
+            },
+          },
+        ])
+        .toArray(),
+      usersCollection
+        .aggregate<GroupCountAgg>([{ $group: { _id: "$role", count: { $sum: 1 } } }])
+        .toArray(),
+    ]);
 
   const [totalUsers, totalBatches] = await Promise.all([
     usersCollection.countDocuments(),
@@ -440,11 +577,19 @@ const getAdminOrderStats = async () => {
 
   return {
     totalUsers,
-    totalOperators: operatorAgg?.totalOperators ?? 0,
-    pendingVerification: operatorAgg?.pendingVerification ?? 0,
+    totalOperators: operatorAgg[0]?.totalOperators ?? 0,
+    pendingVerification: operatorAgg[0]?.pendingVerification ?? 0,
     totalBatches,
-    totalOrders: orderAgg?.totalOrders ?? 0,
-    totalRevenue: orderAgg?.totalRevenue ?? 0,
+    totalOrders: orderAgg[0]?.totalOrders ?? 0,
+    totalRevenue: orderAgg[0]?.totalRevenue ?? 0,
+    ordersByStatus: orderStatusAgg.map((row) => ({ status: row._id, count: row.count })),
+    monthlyRevenue: monthlyAgg.map((row) => ({
+      month: row._id,
+      revenue: row.revenue,
+      orders: row.orders,
+    })),
+    batchesByCategory: categoryAgg.map((row) => ({ category: row._id, count: row.count })),
+    usersByRole: roleAgg.map((row) => ({ role: row._id, count: row.count })),
   };
 };
 
