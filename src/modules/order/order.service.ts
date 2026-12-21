@@ -3,6 +3,7 @@ import { ObjectId } from "mongodb";
 import { db } from "../../config/db.ts";
 import type { AuthUser } from "../../middlewares/auth.ts";
 import { AppError } from "../../middlewares/errorHandler.ts";
+import { buildPagination, parsePagination } from "../../utils/pagination.ts";
 import { batchCollection } from "../batch/batch.model.ts";
 import { orderCollection, type Order, type OrderDocument } from "./order.model.ts";
 
@@ -26,6 +27,9 @@ export interface OrderFilters {
   status?: string;
   buyerEmail?: string;
   operatorEmail?: string;
+  search?: string;
+  page?: unknown;
+  limit?: unknown;
 }
 
 function asString(value: unknown, field: string): string;
@@ -131,9 +135,17 @@ interface TopBatchAgg {
   orders: number;
 }
 
-const listMyOrders = async (actor: AuthUser) => {
+const listMyOrders = async (actor: AuthUser, filters: OrderFilters = {}) => {
   assertBuyer(actor);
-  return orderCollection.find({ buyerEmail: actor.email }).sort({ createdAt: -1 }).toArray();
+  const query: Record<string, unknown> = { buyerEmail: actor.email };
+  if (filters.status) query.status = filters.status;
+
+  const { page, limit, skip } = parsePagination(filters);
+  const [items, total] = await Promise.all([
+    orderCollection.find(query).sort({ createdAt: -1 }).skip(skip).limit(limit).toArray(),
+    orderCollection.countDocuments(query),
+  ]);
+  return { items, pagination: buildPagination(page, limit, total) };
 };
 
 const listAllOrders = async (filters: OrderFilters) => {
@@ -141,7 +153,18 @@ const listAllOrders = async (filters: OrderFilters) => {
   if (filters.status) query.status = filters.status;
   if (filters.buyerEmail) query.buyerEmail = filters.buyerEmail;
   if (filters.operatorEmail) query.operatorEmail = filters.operatorEmail;
-  return orderCollection.find(query).sort({ createdAt: -1 }).toArray();
+  if (filters.search) {
+    const escaped = filters.search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const pattern = new RegExp(escaped, "i");
+    query.$or = [{ batchTitle: pattern }, { buyerEmail: pattern }, { tranId: pattern }];
+  }
+
+  const { page, limit, skip } = parsePagination(filters);
+  const [items, total] = await Promise.all([
+    orderCollection.find(query).sort({ createdAt: -1 }).skip(skip).limit(limit).toArray(),
+    orderCollection.countDocuments(query),
+  ]);
+  return { items, pagination: buildPagination(page, limit, total) };
 };
 
 const getOrderById = async (id: string, actor: AuthUser) => {
@@ -151,7 +174,7 @@ const getOrderById = async (id: string, actor: AuthUser) => {
   return order;
 };
 
-const listBatchOrders = async (batchId: string, actor: AuthUser) => {
+const listBatchOrders = async (batchId: string, actor: AuthUser, filters: OrderFilters = {}) => {
   const _id = toObjectId(batchId, "Batch");
   const batch = await batchCollection.findOne({ _id });
   if (!batch) throw new AppError(404, "Batch not found.");
@@ -161,7 +184,15 @@ const listBatchOrders = async (batchId: string, actor: AuthUser) => {
   if (actor.role !== "operator" && actor.role !== "admin") {
     throw new AppError(403, "Only operators and admins can view batch orders.");
   }
-  return orderCollection.find({ batchId: _id }).sort({ createdAt: -1 }).toArray();
+
+  const query: Record<string, unknown> = { batchId: _id };
+  if (filters.status) query.status = filters.status;
+  const { page, limit, skip } = parsePagination(filters);
+  const [items, total] = await Promise.all([
+    orderCollection.find(query).sort({ createdAt: -1 }).skip(skip).limit(limit).toArray(),
+    orderCollection.countDocuments(query),
+  ]);
+  return { items, pagination: buildPagination(page, limit, total) };
 };
 
 const getBatchOrderSummary = async (batchId: string, actor: AuthUser) => {
@@ -331,13 +362,18 @@ const confirmPaidOrder = async (input: ConfirmPaymentInput) => {
 };
 
 /** Payment module will call this for FAILED / CANCELLED callbacks. */
-const markPaymentFailed = async (orderId: string) => {
+const markPaymentFailed = async (
+  orderId: string,
+  outcome: "failed" | "cancelled" = "failed",
+) => {
   const _id = toObjectId(orderId);
   const order = await orderCollection.findOne({ _id });
   if (!order) throw new AppError(404, "Order not found.");
+
+  const status = outcome === "cancelled" ? "cancelled" : "failed";
   await orderCollection.updateOne(
     { _id },
-    { $set: { status: "failed", paymentStatus: "unpaid", updatedAt: new Date() } },
+    { $set: { status, paymentStatus: "unpaid", updatedAt: new Date() } },
   );
   return orderCollection.findOne({ _id });
 };

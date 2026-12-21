@@ -18,8 +18,18 @@ export const updateMe = asyncHandler(async (req: Request, res: Response) => {
 export const getAllUsers = asyncHandler(async (req: Request, res: Response) => {
   const role = typeof req.query.role === "string" ? req.query.role : undefined;
   const search = typeof req.query.search === "string" ? req.query.search : undefined;
-  const users = await userService.listUsers({ role, search });
-  res.status(200).json({ success: true, message: "Users fetched successfully.", data: users });
+  const result = await userService.listUsers({
+    role,
+    search,
+    page: req.query.page,
+    limit: req.query.limit,
+  });
+  res.status(200).json({
+    success: true,
+    message: "Users fetched successfully.",
+    data: result.items,
+    pagination: result.pagination,
+  });
 });
 
 export const verifyOperator = asyncHandler(async (req: Request, res: Response) => {

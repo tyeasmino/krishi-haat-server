@@ -1,14 +1,16 @@
 import { ObjectId } from "mongodb";
+import SSLCommerzPayment from "sslcommerz-lts";
 import { db } from "../../config/db.ts";
 import type { AuthUser } from "../../middlewares/auth.ts";
 import { AppError } from "../../middlewares/errorHandler.ts";
+import { buildPagination, parsePagination } from "../../utils/pagination.ts";
 import { orderCollection } from "../order/order.model.ts";
 import orderService from "../order/order.service.ts";
 import {
   CALLBACK_BASE_URL,
   hasSslCredentials,
   PAYMENT_MODE,
-  SSL_INIT_URL,
+  SSL_IS_LIVE,
   SSL_STORE_ID,
   SSL_STORE_PASSWORD,
   SSL_VALIDATE_URL,
@@ -38,26 +40,6 @@ function toObjectId(id: unknown, label = "id") {
   return new ObjectId(value);
 }
 
-async function postForm(url: string, params: URLSearchParams): Promise<SslResponse> {
-  let response: Response;
-  try {
-    response = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: params.toString(),
-      signal: AbortSignal.timeout(20000),
-    });
-  } catch {
-    throw new AppError(502, "Payment gateway is unreachable. Please try again.");
-  }
-  if (!response.ok) throw new AppError(502, "Payment gateway rejected the request.");
-  try {
-    return (await response.json()) as SslResponse;
-  } catch {
-    throw new AppError(502, "Payment gateway returned an invalid response.");
-  }
-}
-
 async function validateWithSsl(valId: string): Promise<SslResponse> {
   const params = new URLSearchParams({
     val_id: valId,
@@ -83,7 +65,11 @@ async function validateWithSsl(valId: string): Promise<SslResponse> {
 }
 
 /** Step 2 of the payment flow: create a gateway session for a pending order. */
-export const initPayment = async (orderId: unknown, actor: AuthUser) => {
+export const initPayment = async (
+  orderId: unknown,
+  actor: AuthUser,
+  webOrigin?: string,
+) => {
   const order = await orderCollection.findOne({ _id: toObjectId(orderId, "order id") });
   if (!order) throw new AppError(404, "Order not found.");
   if (order.buyerEmail !== actor.email) {
@@ -97,6 +83,7 @@ export const initPayment = async (orderId: unknown, actor: AuthUser) => {
     const params = new URLSearchParams({
       orderId: String(order._id),
       tranId: order.tranId,
+      amount: order.totalAmount.toFixed(2),
     });
     return {
       mode: "demo" as const,
@@ -114,40 +101,68 @@ export const initPayment = async (orderId: unknown, actor: AuthUser) => {
     );
   }
 
-  const params = new URLSearchParams({
-    store_id: SSL_STORE_ID,
-    store_passwd: SSL_STORE_PASSWORD,
-    total_amount: order.totalAmount.toFixed(2),
+  // sslcommerz-lts expects `is_live` as a boolean. Using "false" as a string
+  // is truthy and will point the SDK at the live gateway by mistake.
+  const sslcz = new SSLCommerzPayment(SSL_STORE_ID, SSL_STORE_PASSWORD, SSL_IS_LIVE);
+
+  const returnOrigin = asString(webOrigin);
+  const callbackQuery = returnOrigin
+    ? `?webOrigin=${encodeURIComponent(returnOrigin)}`
+    : "";
+  const callbackUrl = (path: string) =>
+    `${CALLBACK_BASE_URL}/api/v1/payments/callback/${path}${callbackQuery}`;
+
+  const data = {
+    total_amount: Number(order.totalAmount.toFixed(2)),
     currency: PAYMENT_CURRENCY,
     tran_id: order.tranId,
-    success_url: `${CALLBACK_BASE_URL}/api/v1/payments/callback/success`,
-    fail_url: `${CALLBACK_BASE_URL}/api/v1/payments/callback/fail`,
-    cancel_url: `${CALLBACK_BASE_URL}/api/v1/payments/callback/cancel`,
+    success_url: callbackUrl("success"),
+    fail_url: callbackUrl("fail"),
+    cancel_url: callbackUrl("cancel"),
     ipn_url: `${CALLBACK_BASE_URL}/api/v1/payments/ipn`,
-    cus_name: order.buyerName,
-    cus_email: order.buyerEmail,
-    cus_phone: order.buyerPhone || "01700000000",
-    cus_add1: order.deliveryAddress,
-    cus_city: order.deliveryDistrict,
-    cus_country: "Bangladesh",
-    cus_postcode: "1000",
-    shipping_method: "YES",
-    ship_name: order.buyerName,
-    ship_add1: order.deliveryAddress,
-    ship_city: order.deliveryDistrict,
-    ship_country: "Bangladesh",
-    ship_postcode: "1000",
+    shipping_method: "Courier",
+    num_of_item: 1,
     product_name: order.batchTitle,
     product_category: order.cropName,
+    // sslcommerz-lts internally forwards these two keys without underscores.
+    productcategory: order.cropName,
     product_profile: "general",
+    cus_name: order.buyerName,
+    cus_email: order.buyerEmail,
+    cus_add1: order.deliveryAddress,
+    cus_add2: order.deliveryDistrict,
+    cus_city: order.deliveryDistrict,
+    cus_state: order.deliveryDistrict,
+    cus_postcode: "1000",
+    cus_country: "Bangladesh",
+    cus_phone: order.buyerPhone || "01700000000",
+    cus_fax: order.buyerPhone || "01700000000",
+    ship_name: order.buyerName,
+    ship_add1: order.deliveryAddress,
+    ship_add2: order.deliveryDistrict,
+    // sslcommerz-lts internally forwards `shipcity`, not `ship_city`.
+    shipcity: order.deliveryDistrict,
+    ship_city: order.deliveryDistrict,
+    ship_state: order.deliveryDistrict,
+    ship_postcode: "1000",
+    ship_country: "Bangladesh",
     value_a: String(order._id),
     value_b: order.buyerEmail,
-  });
+    value_c: returnOrigin,
+  };
 
-  const result = await postForm(SSL_INIT_URL, params);
+  let result: SslResponse;
+  try {
+    result = (await sslcz.init(data)) as SslResponse;
+  } catch (error) {
+    const detail = error instanceof Error ? ` (${error.message})` : "";
+    throw new AppError(502, `Payment gateway is unreachable. Please try again.${detail}`);
+  }
+
   const gatewayUrl = asString(result.GatewayPageURL);
   if (asString(result.status) !== "SUCCESS" || !gatewayUrl) {
-    throw new AppError(502, asString(result.failedreason, "Could not start the payment session."));
+    const reason = asString(result.failedreason, "Could not start the payment session.");
+    throw new AppError(502, reason);
   }
 
   return {
@@ -250,7 +265,10 @@ export const completePayment = async (input: PaymentCallbackInput) => {
   }
 
   if (order.status === "pending") {
-    await orderService.markPaymentFailed(orderId);
+    await orderService.markPaymentFailed(
+      orderId,
+      input.status === "CANCELLED" ? "cancelled" : "failed",
+    );
   }
 
   const payment: Payment = {
@@ -283,6 +301,8 @@ export const completePayment = async (input: PaymentCallbackInput) => {
 export interface PaymentFilters {
   status?: string;
   search?: string;
+  page?: unknown;
+  limit?: unknown;
 }
 
 export const listPayments = async (actor: AuthUser, filters: PaymentFilters = {}) => {
@@ -296,15 +316,70 @@ export const listPayments = async (actor: AuthUser, filters: PaymentFilters = {}
   }
 
   if (filters.search) {
-    const pattern = new RegExp(filters.search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
+    const escaped = filters.search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const pattern = new RegExp(escaped, "i");
     query.$or = [{ tranId: pattern }, { buyerEmail: pattern }, { cropName: pattern }];
   }
 
-  return paymentsCollection(db)
-    .find(query)
-    .sort({ createdAt: -1 })
-    .limit(300)
-    .toArray();
+  const { page, limit, skip } = parsePagination(filters);
+  const collection = paymentsCollection(db);
+  const [items, total, summaryRows] = await Promise.all([
+    collection.find(query).sort({ createdAt: -1 }).skip(skip).limit(limit).toArray(),
+    collection.countDocuments(query),
+    collection
+      .aggregate<{
+        totalRevenue: number;
+        validCount: number;
+        failedCount: number;
+      }>([
+        { $match: query },
+        {
+          $group: {
+            _id: null,
+            totalRevenue: {
+              $sum: { $cond: [{ $eq: ["$status", "VALID"] }, "$amount", 0] },
+            },
+            validCount: { $sum: { $cond: [{ $eq: ["$status", "VALID"] }, 1, 0] } },
+            failedCount: { $sum: { $cond: [{ $ne: ["$status", "VALID"] }, 1, 0] } },
+          },
+        },
+      ])
+      .toArray(),
+  ]);
+
+  return {
+    items,
+    pagination: buildPagination(page, limit, total),
+    summary: {
+      totalRevenue: summaryRows[0]?.totalRevenue ?? 0,
+      validCount: summaryRows[0]?.validCount ?? 0,
+      failedCount: summaryRows[0]?.failedCount ?? 0,
+    },
+  };
+};
+
+/** Limited, unauthenticated receipt data for the public gateway result pages. */
+export const getPublicReceipt = async (tranId: unknown) => {
+  const value = asString(tranId);
+  if (!value) throw new AppError(400, "Missing transaction id.");
+
+  const order = await orderCollection.findOne(
+    { tranId: value },
+    {
+      projection: {
+        batchTitle: 1,
+        cropName: 1,
+        farmName: 1,
+        quantityKg: 1,
+        totalAmount: 1,
+        status: 1,
+        paymentStatus: 1,
+        tranId: 1,
+      },
+    },
+  );
+  if (!order) throw new AppError(404, "No order matches this transaction.");
+  return order;
 };
 
 /** Admin analytics from the payments collection using MongoDB aggregation. */
@@ -385,5 +460,6 @@ export default {
   initPayment,
   completePayment,
   listPayments,
+  getPublicReceipt,
   getPaymentAnalytics,
 };

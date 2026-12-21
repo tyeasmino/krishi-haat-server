@@ -2,6 +2,7 @@ import { ObjectId } from "mongodb";
 import { db } from "../../config/db.ts";
 import type { AuthUser } from "../../middlewares/auth.ts";
 import { AppError } from "../../middlewares/errorHandler.ts";
+import { buildPagination, parsePagination } from "../../utils/pagination.ts";
 import { cropCollection } from "../crop/crop.model.ts";
 import {
   BATCH_STATUSES,
@@ -29,8 +30,12 @@ export interface BatchFilters {
   status?: string;
   district?: string;
   crop?: string;
+  category?: string;
+  search?: string;
   operatorEmail?: string;
   includeAll?: boolean;
+  page?: unknown;
+  limit?: unknown;
 }
 
 const ordersCollection = db.collection("orders");
@@ -134,6 +139,11 @@ const listBatches = async (filters: BatchFilters) => {
     query.status = "open";
   }
 
+  // Public browse only shows batches buyers can actually reserve.
+  if (filters.status === "open" && !filters.includeAll) {
+    query.availableKg = { $gt: 0 };
+  }
+
   if (filters.district) {
     query.district = { $regex: `^${escapeRegex(filters.district)}$`, $options: "i" };
   }
@@ -146,9 +156,26 @@ const listBatches = async (filters: BatchFilters) => {
     }
   }
 
+  if (filters.category) {
+    query.category = { $regex: `^${escapeRegex(filters.category)}$`, $options: "i" };
+  }
+
+  const search = filters.search?.trim();
+  if (search) {
+    query.$or = ["title", "description", "cropName", "category", "district", "farmName"].map(
+      (field) => ({ [field]: { $regex: escapeRegex(search), $options: "i" } }),
+    );
+  }
+
   if (filters.operatorEmail) query.operatorEmail = filters.operatorEmail;
 
-  return batchCollection.find(query).sort({ createdAt: -1 }).toArray();
+  const { page, limit, skip } = parsePagination(filters);
+  const [items, total] = await Promise.all([
+    batchCollection.find(query).sort({ createdAt: -1 }).skip(skip).limit(limit).toArray(),
+    batchCollection.countDocuments(query),
+  ]);
+
+  return { items, pagination: buildPagination(page, limit, total) };
 };
 
 const getBatchById = async (id: string) => {
@@ -157,11 +184,25 @@ const getBatchById = async (id: string) => {
   return batch;
 };
 
-const listMyBatches = async (actor: AuthUser) => {
+const listMyBatches = async (actor: AuthUser, filters: BatchFilters = {}) => {
   if (actor.role !== "operator" && actor.role !== "admin") {
     throw new AppError(403, "Only operators can view this resource.");
   }
-  return batchCollection.find({ operatorEmail: actor.email }).sort({ createdAt: -1 }).toArray();
+  const query: Record<string, unknown> = { operatorEmail: actor.email };
+  const search = filters.search?.trim();
+  if (search) {
+    query.$or = ["title", "cropName", "district", "status"].map((field) => ({
+      [field]: { $regex: escapeRegex(search), $options: "i" },
+    }));
+  }
+
+  const { page, limit, skip } = parsePagination(filters);
+  const [items, total] = await Promise.all([
+    batchCollection.find(query).sort({ createdAt: -1 }).skip(skip).limit(limit).toArray(),
+    batchCollection.countDocuments(query),
+  ]);
+
+  return { items, pagination: buildPagination(page, limit, total) };
 };
 
 const createBatch = async (payload: BatchPayload, actor: AuthUser) => {

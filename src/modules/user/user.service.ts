@@ -1,5 +1,6 @@
 import { ObjectId } from "mongodb";
 import { AppError } from "../../middlewares/errorHandler.ts";
+import { buildPagination, parsePagination } from "../../utils/pagination.ts";
 import { userCollection, type UserRole } from "./user.model.ts";
 
 function toObjectId(id: string) {
@@ -12,7 +13,12 @@ const sanitize = (user: Record<string, unknown>) => {
   return safe;
 };
 
-const listUsers = async (query: { role?: string; search?: string }) => {
+const listUsers = async (query: {
+  role?: string;
+  search?: string;
+  page?: unknown;
+  limit?: unknown;
+}) => {
   const filter: Record<string, unknown> = {};
 
   if (query.role && ["user", "operator", "admin"].includes(query.role)) {
@@ -29,26 +35,35 @@ const listUsers = async (query: { role?: string; search?: string }) => {
     ];
   }
 
-  const users = await userCollection
-    .find(filter, {
-      projection: {
-        name: 1,
-        email: 1,
-        image: 1,
-        role: 1,
-        phone: 1,
-        district: 1,
-        address: 1,
-        farmName: 1,
-        isVerified: 1,
-        createdAt: 1,
-        updatedAt: 1,
-      },
-    })
-    .sort({ createdAt: -1 })
-    .toArray();
+  const { page, limit, skip } = parsePagination(query);
+  const [users, total] = await Promise.all([
+    userCollection
+      .find(filter, {
+        projection: {
+          name: 1,
+          email: 1,
+          image: 1,
+          role: 1,
+          phone: 1,
+          district: 1,
+          address: 1,
+          farmName: 1,
+          isVerified: 1,
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      })
+      .sort({ createdAt: -1 })
+      .skip(skip)
+      .limit(limit)
+      .toArray(),
+    userCollection.countDocuments(filter),
+  ]);
 
-  return users.map((u) => sanitize(u as unknown as Record<string, unknown>));
+  return {
+    items: users.map((u) => sanitize(u as unknown as Record<string, unknown>)),
+    pagination: buildPagination(page, limit, total),
+  };
 };
 
 const getUserById = async (id: string) => {

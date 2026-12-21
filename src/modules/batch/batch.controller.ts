@@ -16,15 +16,24 @@ export const listBatches = asyncHandler(async (req: Request, res: Response) => {
   const all = req.query.all === "true";
   const status = stringQuery(req.query.status);
 
-  const batches = await batchService.listBatches({
-    status: all && isAdmin ? undefined : status ?? "open",
+  const result = await batchService.listBatches({
+    status: all && isAdmin ? stringQuery(req.query.status) : status ?? "open",
     district: stringQuery(req.query.district),
     crop: stringQuery(req.query.crop),
+    category: stringQuery(req.query.category),
+    search: stringQuery(req.query.search),
     operatorEmail: stringQuery(req.query.operatorEmail),
     includeAll: all && isAdmin,
+    page: req.query.page,
+    limit: req.query.limit,
   });
 
-  send(res, 200, "Batches fetched successfully.", batches);
+  res.status(200).json({
+    success: true,
+    message: "Batches fetched successfully.",
+    data: result.items,
+    pagination: result.pagination,
+  });
 });
 
 export const getBatchById = asyncHandler(async (req: Request, res: Response) => {
@@ -34,8 +43,17 @@ export const getBatchById = asyncHandler(async (req: Request, res: Response) => 
 
 export const getMyBatches = asyncHandler(async (req: Request, res: Response) => {
   if (!req.authUser) throw new AppError(401, "Not authenticated.");
-  const batches = await batchService.listMyBatches(req.authUser);
-  send(res, 200, "Your batches fetched successfully.", batches);
+  const result = await batchService.listMyBatches(req.authUser, {
+    search: stringQuery(req.query.search),
+    page: req.query.page,
+    limit: req.query.limit,
+  });
+  res.status(200).json({
+    success: true,
+    message: "Your batches fetched successfully.",
+    data: result.items,
+    pagination: result.pagination,
+  });
 });
 
 export const createBatch = asyncHandler(async (req: Request, res: Response) => {

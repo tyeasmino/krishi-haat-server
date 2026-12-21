@@ -7,6 +7,9 @@ export const paymentRouter = Router();
 // Buyer starts the gateway session for a saved pending order.
 paymentRouter.post("/init", requireRole("user"), paymentController.initPayment);
 
+// Limited receipt data for the public gateway result pages.
+paymentRouter.get("/receipt", paymentController.getReceipt);
+
 // Local SSLCommerz stand-in, only reachable when PAYMENT_MODE=demo.
 paymentRouter.get("/demo/checkout", paymentController.demoCheckout);
 
