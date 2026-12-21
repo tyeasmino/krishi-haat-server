@@ -1,7 +1,7 @@
 import type { Request, Response } from "express";
 import asyncHandler from "../../middlewares/asyncHandler.ts";
 import { AppError } from "../../middlewares/errorHandler.ts";
-import { PAYMENT_MODE, resolveWebOrigin, WEB_URL } from "./payment.config.ts";
+import { resolveWebOrigin, WEB_URL } from "./payment.config.ts";
 import paymentService from "./payment.service.ts";
 
 const send = (res: Response, status: number, message: string, data: unknown) => {
@@ -58,6 +58,18 @@ export const handleSuccess = async (req: Request, res: Response) => {
       storeAmount: req.body?.store_amount,
       status: "VALID",
     });
+    if (!result.ok) {
+      clientRedirect(req, res, "fail", {
+        error:
+          ("reason" in result && typeof result.reason === "string"
+            ? result.reason
+            : undefined) || "Payment could not be validated.",
+        orderId: String(result.order?._id ?? ""),
+        tranId: field(req.body?.tran_id ?? req.body?.tranId),
+      });
+      return;
+    }
+
     clientRedirect(req, res, "success", {
       orderId: String(result.order?._id ?? ""),
       tranId: field(req.body?.tran_id ?? req.body?.tranId),
@@ -120,79 +132,6 @@ export const ipn = asyncHandler(async (req: Request, res: Response) => {
   send(res, 200, "IPN processed.", { ok: result.ok, orderId: result.order?._id });
 });
 
-const escapeHtml = (value: unknown) =>
-  String(value ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
-
-/** Local stand-in for the SSLCommerz hosted checkout when PAYMENT_MODE=demo. */
-export const demoCheckout = (req: Request, res: Response) => {
-  if (PAYMENT_MODE !== "demo") {
-    res.status(404).json({ success: false, message: "Demo checkout is disabled." });
-    return;
-  }
-
-  const orderId = field(req.query.orderId);
-  const tranId = field(req.query.tranId);
-  const amount = field(req.query.amount);
-
-  res.type("html").send(`<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Demo Payment Gateway · KrishiHaat</title>
-<style>
-  *{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;background:#f3f7f2;font-family:system-ui,-apple-system,Segoe UI,sans-serif;color:#152019;padding:20px}
-  .card{width:min(430px,100%);background:#fff;border:1px solid #dce7dc;border-radius:22px;padding:30px;box-shadow:0 24px 70px -35px rgba(22,80,45,.45)}
-  .tag{display:inline-block;background:#e6f5e9;color:#176b3a;border-radius:99px;padding:5px 12px;font-size:12px;font-weight:700}
-  h1{font-size:23px;margin:16px 0 6px}p{color:#5f6f63;font-size:14px;line-height:1.6}
-  .amount{font-size:36px;font-weight:800;color:#176b3a;margin:18px 0}
-  .row{display:flex;justify-content:space-between;border-top:1px solid #eef2ee;padding:10px 0;font-size:13px}
-  .row span:first-child{color:#718075}
-  form{margin-top:18px}button{width:100%;padding:13px;border-radius:12px;border:0;font-size:15px;font-weight:700;cursor:pointer}
-  .pay{background:#176b3a;color:#fff}.cancel{background:transparent;color:#718075;border:1px solid #dce7dc;margin-top:9px}
-  button:disabled{cursor:wait;opacity:.75}
-  .spinner{display:inline-block;width:14px;height:14px;margin-right:8px;vertical-align:-2px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:spin .7s linear infinite}
-  @keyframes spin{to{transform:rotate(360deg)}}
-  small{display:block;text-align:center;color:#89968c;margin-top:18px;font-size:11px}
-</style></head><body>
-<div class="card">
-  <span class="tag">Demo gateway</span>
-  <h1>Confirm your pre-order payment</h1>
-  <p>This is a local simulation. In production the buyer is redirected to SSLCommerz.</p>
-  <div class="amount">৳ ${escapeHtml(amount) || "0.00"}</div>
-  <div class="row"><span>Order</span><strong>${escapeHtml(orderId)}</strong></div>
-  <div class="row"><span>Transaction</span><strong>${escapeHtml(tranId)}</strong></div>
-  <form method="post" action="/api/v1/payments/callback/success" onsubmit="return setBusy('Paying...')">
-    <input type="hidden" name="tran_id" value="${escapeHtml(tranId)}">
-    <input type="hidden" name="card_type" value="Demo bKash">
-    <button class="pay" type="submit">Pay ৳ ${escapeHtml(amount) || "0.00"}</button>
-  </form>
-  <form method="post" action="/api/v1/payments/callback/cancel" onsubmit="return setBusy('Cancelling...')">
-    <input type="hidden" name="tran_id" value="${escapeHtml(tranId)}">
-    <button class="cancel" type="submit">Cancel payment</button>
-  </form>
-  <small>KrishiHaat · Sandbox simulation</small>
-</div>
-<script>
-function setBusy(label) {
-  var buttons = document.querySelectorAll('button');
-  for (var i = 0; i < buttons.length; i += 1) {
-    if (buttons[i].disabled) return false;
-  }
-  for (var j = 0; j < buttons.length; j += 1) {
-    buttons[j].disabled = true;
-  }
-  var submit = document.activeElement && document.activeElement.tagName === 'BUTTON'
-    ? document.activeElement
-    : document.querySelector('.pay');
-  if (submit) submit.innerHTML = '<span class="spinner"></span>' + label;
-  return true;
-}
-</script>
-</body></html>`);
-};
-
 function sendPaginated(
   res: Response,
   status: number,
@@ -249,7 +188,6 @@ export default {
   handleFail,
   handleCancel,
   ipn,
-  demoCheckout,
   getReceipt,
   listMyPayments,
   listAllPayments,

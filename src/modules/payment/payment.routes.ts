@@ -10,9 +10,6 @@ paymentRouter.post("/init", requireRole("user"), paymentController.initPayment);
 // Limited receipt data for the public gateway result pages.
 paymentRouter.get("/receipt", paymentController.getReceipt);
 
-// Local SSLCommerz stand-in, only reachable when PAYMENT_MODE=demo.
-paymentRouter.get("/demo/checkout", paymentController.demoCheckout);
-
 // SSLCommerz server-to-server callbacks / browser redirects.
 paymentRouter.post("/callback/success", paymentController.handleSuccess);
 paymentRouter.post("/callback/fail", paymentController.handleFail);

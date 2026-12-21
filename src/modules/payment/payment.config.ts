@@ -2,8 +2,6 @@
 const clean = (value: string | undefined, fallback: string) =>
   (value ?? fallback).replace(/\/$/, "");
 
-export const PAYMENT_MODE = process.env.PAYMENT_MODE === "demo" ? "demo" : "sslcommerz";
-
 export const SSL_STORE_ID = process.env.SSLCOMMERZ_STORE_ID ?? "";
 export const SSL_STORE_PASSWORD = process.env.SSLCOMMERZ_STORE_PASSWORD ?? "";
 
@@ -15,13 +13,6 @@ export const SSL_STORE_PASSWORD = process.env.SSLCOMMERZ_STORE_PASSWORD ?? "";
 export const SSL_IS_LIVE =
   process.env.SSLCOMMERZ_ENV === "live" ||
   process.env.SSLCOMMERZ_STORE_IS_LIVE === "true";
-
-const SSL_HOST = SSL_IS_LIVE
-  ? "https://securepay.sslcommerz.com"
-  : "https://sandbox.sslcommerz.com";
-
-export const SSL_INIT_URL = `${SSL_HOST}/gwprocess/v4/api.php`;
-export const SSL_VALIDATE_URL = `${SSL_HOST}/validator/api/validationserverAPI.php`;
 
 /** Browser-facing web app (success/fail/cancel pages). */
 const configuredWebUrl = clean(process.env.WEB_ORIGIN, "http://localhost:3000");

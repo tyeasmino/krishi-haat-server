@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { ObjectId } from "mongodb";
 import SSLCommerzPayment from "sslcommerz-lts";
 import { db } from "../../config/db.ts";
@@ -9,12 +10,9 @@ import orderService from "../order/order.service.ts";
 import {
   CALLBACK_BASE_URL,
   hasSslCredentials,
-  PAYMENT_MODE,
   SSL_IS_LIVE,
   SSL_STORE_ID,
   SSL_STORE_PASSWORD,
-  SSL_VALIDATE_URL,
-  WEB_URL,
 } from "./payment.config.ts";
 import {
   PAYMENT_CURRENCY,
@@ -40,27 +38,19 @@ function toObjectId(id: unknown, label = "id") {
   return new ObjectId(value);
 }
 
-async function validateWithSsl(valId: string): Promise<SslResponse> {
-  const params = new URLSearchParams({
-    val_id: valId,
-    store_id: SSL_STORE_ID,
-    store_passwd: SSL_STORE_PASSWORD,
-    format: "json",
-  });
+function sslClient() {
+  return new SSLCommerzPayment(SSL_STORE_ID, SSL_STORE_PASSWORD, SSL_IS_LIVE);
+}
 
-  let response: Response;
+/**
+ * Use the official SDK validator. It sends the `v=1` and `format=json`
+ * parameters SSLCommerz expects and targets the same host as init.
+ */
+async function validateWithSsl(valId: string): Promise<SslResponse> {
   try {
-    response = await fetch(`${SSL_VALIDATE_URL}?${params.toString()}`, {
-      signal: AbortSignal.timeout(20000),
-    });
+    return (await sslClient().validate({ val_id: valId })) as SslResponse;
   } catch {
     throw new AppError(502, "Could not validate the payment right now.");
-  }
-  if (!response.ok) throw new AppError(502, "Payment validation service is unavailable.");
-  try {
-    return (await response.json()) as SslResponse;
-  } catch {
-    throw new AppError(502, "Payment validation returned an invalid response.");
   }
 }
 
@@ -79,31 +69,23 @@ export const initPayment = async (
     throw new AppError(400, "This order is not waiting for payment.");
   }
 
-  if (PAYMENT_MODE === "demo") {
-    const params = new URLSearchParams({
-      orderId: String(order._id),
-      tranId: order.tranId,
-      amount: order.totalAmount.toFixed(2),
-    });
-    return {
-      mode: "demo" as const,
-      orderId: String(order._id),
-      tranId: order.tranId,
-      amount: order.totalAmount,
-      gatewayUrl: `${CALLBACK_BASE_URL}/api/v1/payments/demo/checkout?${params.toString()}`,
-    };
-  }
-
   if (!hasSslCredentials) {
     throw new AppError(
       503,
-      "SSLCommerz is not configured. Set SSLCOMMERZ_STORE_ID and SSLCOMMERZ_STORE_PASSWORD, or use PAYMENT_MODE=demo for local testing.",
+      "SSLCommerz is not configured. Set SSLCOMMERZ_STORE_ID and SSLCOMMERZ_STORE_PASSWORD.",
     );
   }
 
-  // sslcommerz-lts expects `is_live` as a boolean. Using "false" as a string
-  // is truthy and will point the SDK at the live gateway by mistake.
-  const sslcz = new SSLCommerzPayment(SSL_STORE_ID, SSL_STORE_PASSWORD, SSL_IS_LIVE);
+  // SSLCommerz rejects a tran_id that was already used for an earlier session.
+  // Every "Pay now" attempt therefore gets a fresh id, stored on the order so
+  // the callback can still find it.
+  const tranId = `KH-${Date.now()}-${randomUUID().slice(0, 8).toUpperCase()}`;
+  await orderCollection.updateOne(
+    { _id: order._id },
+    { $set: { tranId, updatedAt: new Date() } },
+  );
+
+  const sslcz = sslClient();
 
   const returnOrigin = asString(webOrigin);
   const callbackQuery = returnOrigin
@@ -115,7 +97,7 @@ export const initPayment = async (
   const data = {
     total_amount: Number(order.totalAmount.toFixed(2)),
     currency: PAYMENT_CURRENCY,
-    tran_id: order.tranId,
+    tran_id: tranId,
     success_url: callbackUrl("success"),
     fail_url: callbackUrl("fail"),
     cancel_url: callbackUrl("cancel"),
@@ -168,7 +150,7 @@ export const initPayment = async (
   return {
     mode: "sslcommerz" as const,
     orderId: String(order._id),
-    tranId: order.tranId,
+    tranId,
     amount: order.totalAmount,
     gatewayUrl,
   };
@@ -193,108 +175,137 @@ export const completePayment = async (input: PaymentCallbackInput) => {
   if (!order) throw new AppError(404, "No order matches this transaction.");
 
   const collection = paymentsCollection(db);
-  const already = await collection.findOne({ tranId, status: input.status });
+  const orderId = String(order._id);
+
+  // IPN and the browser can both report the same tran_id. One transaction must
+  // produce exactly one payment record, whatever the order of the callbacks.
+  const already = await collection.findOne({ tranId });
   if (already) {
-    return { order, payment: already, alreadyRecorded: true, ok: input.status === "VALID" };
+    const currentOrder = (await orderCollection.findOne({ _id: order._id })) ?? order;
+    return {
+      order: currentOrder,
+      payment: already,
+      alreadyRecorded: true,
+      ok: already.status === "VALID" && currentOrder.paymentStatus === "paid",
+      ...(already.status === "VALID" ? {} : { reason: "Payment was not completed." }),
+    };
   }
 
-  const orderId = String(order._id);
-  let confirmed:
-    | Awaited<ReturnType<typeof orderService.confirmPaidOrder>>
-    | null = null;
-
-  if (input.status === "VALID") {
-    let valId = asString(input.valId);
-    let cardType = asString(input.cardType, "SSLCommerz");
-    let amount = asNumber(input.amount) || order.totalAmount;
-
-    if (PAYMENT_MODE === "demo") {
-      valId = valId || `DEMO-${Date.now()}`;
-      cardType = cardType === "SSLCommerz" ? "Demo gateway" : cardType;
-    } else {
-      if (!valId) throw new AppError(400, "Missing validation id.");
-      const validation = await validateWithSsl(valId);
-      if (asString(validation.status) !== "VALIDATED") {
-        throw new AppError(400, "Payment could not be validated.");
-      }
-      if (asString(validation.tran_id) !== order.tranId) {
-        throw new AppError(400, "Transaction id does not match this order.");
-      }
-      amount = asNumber(validation.amount);
-      if (Math.abs(amount - order.totalAmount) > 0.01) {
-        throw new AppError(400, "Payment amount does not match this order.");
-      }
-      cardType = asString(validation.card_type, cardType);
-    }
-
+  /** Persist failed/cancelled outcomes so "My orders" never stays pending. */
+  const recordUnsuccessful = async (
+    outcome: Extract<PaymentStatus, "FAILED" | "CANCELLED">,
+    reason?: string,
+  ) => {
+    let updatedOrder = order;
     if (order.status === "pending") {
-      confirmed = await orderService.confirmPaidOrder({
-        orderId,
-        tranId,
-        amount: order.totalAmount,
-        valId,
-      });
+      updatedOrder =
+        (await orderService.markPaymentFailed(
+          orderId,
+          outcome === "CANCELLED" ? "cancelled" : "failed",
+        )) ?? order;
     }
 
     const payment: Payment = {
       orderId: order._id,
       batchId: order.batchId,
       tranId,
-      valId,
+      valId: asString(input.valId) || null,
       bankTranId: asString(input.bankTranId) || null,
       amount: order.totalAmount,
       storeAmount: asNumber(input.storeAmount) || null,
       currency: PAYMENT_CURRENCY,
-      status: "VALID",
-      cardType,
+      status: outcome,
+      cardType: asString(input.cardType, "SSLCommerz"),
       buyerEmail: order.buyerEmail,
       operatorEmail: order.operatorEmail,
       cropName: order.cropName,
       createdAt: new Date(),
-      validatedAt: new Date(),
+      validatedAt: null,
     };
     await collection.insertOne(payment);
 
     return {
-      order: confirmed?.order ?? order,
+      order: updatedOrder,
       payment,
       alreadyRecorded: false,
-      ok: confirmed?.ok ?? order.status !== "pending",
-      reason: confirmed && !confirmed.ok ? confirmed.reason : undefined,
+      ok: false,
+      ...(reason ? { reason } : {}),
     };
+  };
+
+  if (input.status !== "VALID") {
+    return recordUnsuccessful(input.status);
   }
 
+  const valId = asString(input.valId);
+  if (!valId) {
+    return recordUnsuccessful("FAILED", "Missing validation id.");
+  }
+
+  // Any validation problem must be recorded as a failed payment. Otherwise the
+  // buyer sees a failed result page while the order remains pending/unpaid.
+  let validation: SslResponse;
+  try {
+    validation = await validateWithSsl(valId);
+    const validationStatus = asString(validation.status).toUpperCase();
+    if (validationStatus !== "VALIDATED" && validationStatus !== "VALID") {
+      throw new AppError(
+        400,
+        asString(validation.failedreason, "Payment could not be validated by SSLCommerz."),
+      );
+    }
+    if (asString(validation.tran_id) !== order.tranId) {
+      throw new AppError(400, "Transaction id does not match this order.");
+    }
+    const validatedAmount = asNumber(validation.amount);
+    if (Math.abs(validatedAmount - order.totalAmount) > 0.01) {
+      throw new AppError(400, "Payment amount does not match this order.");
+    }
+  } catch (error) {
+    const reason =
+      error instanceof AppError ? error.message : "Payment could not be validated by SSLCommerz.";
+    return recordUnsuccessful("FAILED", reason);
+  }
+
+  if (order.status !== "pending" && order.paymentStatus !== "paid") {
+    return recordUnsuccessful("FAILED", "This order is no longer waiting for payment.");
+  }
+
+  let confirmed: Awaited<ReturnType<typeof orderService.confirmPaidOrder>> | null = null;
   if (order.status === "pending") {
-    await orderService.markPaymentFailed(
+    confirmed = await orderService.confirmPaidOrder({
       orderId,
-      input.status === "CANCELLED" ? "cancelled" : "failed",
-    );
+      tranId,
+      amount: order.totalAmount,
+      valId,
+    });
   }
 
   const payment: Payment = {
     orderId: order._id,
     batchId: order.batchId,
     tranId,
-    valId: asString(input.valId) || null,
-    bankTranId: asString(input.bankTranId) || null,
+    valId,
+    bankTranId: asString(validation.bank_tran_id) || asString(input.bankTranId) || null,
     amount: order.totalAmount,
-    storeAmount: asNumber(input.storeAmount) || null,
+    storeAmount: asNumber(validation.store_amount) || asNumber(input.storeAmount) || null,
     currency: PAYMENT_CURRENCY,
-    status: input.status,
-    cardType: asString(input.cardType, "SSLCommerz"),
+    status: "VALID",
+    cardType: asString(validation.card_type, asString(input.cardType, "SSLCommerz")),
     buyerEmail: order.buyerEmail,
     operatorEmail: order.operatorEmail,
     cropName: order.cropName,
     createdAt: new Date(),
-    validatedAt: null,
+    validatedAt: new Date(),
   };
   await collection.insertOne(payment);
 
   return {
-    order: await orderCollection.findOne({ _id: order._id }),
+    order: confirmed?.order ?? order,
     payment,
     alreadyRecorded: false,
-    ok: false,
+    ok: confirmed?.ok ?? true,
+    ...(confirmed && !confirmed.ok ? { reason: confirmed.reason } : {}),
   };
 };
 
@@ -453,8 +464,6 @@ export const getPaymentAnalytics = async () => {
     failedCount: revenue[0]?.failedCount ?? 0,
   };
 };
-
-export const getClientUrls = () => ({ web: WEB_URL });
 
 export default {
   initPayment,
