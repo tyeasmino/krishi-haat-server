@@ -12,7 +12,7 @@ export interface Pagination {
   hasNext: boolean;
 }
 
-const DEFAULT_LIMIT = 12;
+const DEFAULT_LIMIT = 9;
 const MAX_LIMIT = 100;
 
 export function parsePagination(query: PaginationInput) {

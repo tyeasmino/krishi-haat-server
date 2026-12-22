@@ -15,7 +15,12 @@ export const SSL_IS_LIVE =
   process.env.SSLCOMMERZ_STORE_IS_LIVE === "true";
 
 /** Browser-facing web app (success/fail/cancel pages). */
-const configuredWebUrl = clean(process.env.WEB_ORIGIN, "http://localhost:3000");
+const configuredWebUrl = clean(
+  process.env.WEB_ORIGIN,
+  process.env.NODE_ENV === "production"
+    ? "https://krishi-haat-rose.vercel.app"
+    : "http://localhost:3000",
+);
 export const WEB_URL = (() => {
   try {
     return new URL(configuredWebUrl).origin;
@@ -26,8 +31,12 @@ export const WEB_URL = (() => {
 
 /** Public API base used for SSLCommerz callbacks. Set this on deployment. */
 export const CALLBACK_BASE_URL = clean(
-  process.env.PAYMENT_CALLBACK_BASE_URL ?? process.env.BETTER_AUTH_URL,
-  "http://localhost:5000",
+  process.env.PAYMENT_CALLBACK_BASE_URL ??
+    process.env.BETTER_AUTH_URL ??
+    (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : ""),
+  process.env.NODE_ENV === "production"
+    ? "https://krishi-haat-server.vercel.app"
+    : "http://localhost:5000",
 );
 
 /**

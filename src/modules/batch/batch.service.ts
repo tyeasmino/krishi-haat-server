@@ -32,6 +32,7 @@ export interface BatchFilters {
   crop?: string;
   category?: string;
   search?: string;
+  sort?: string;
   operatorEmail?: string;
   includeAll?: boolean;
   page?: unknown;
@@ -139,10 +140,6 @@ const listBatches = async (filters: BatchFilters) => {
     query.status = "open";
   }
 
-  // Public browse only shows batches buyers can actually reserve.
-  if (filters.status === "open" && !filters.includeAll) {
-    query.availableKg = { $gt: 0 };
-  }
 
   if (filters.district) {
     query.district = { $regex: `^${escapeRegex(filters.district)}$`, $options: "i" };
@@ -169,9 +166,18 @@ const listBatches = async (filters: BatchFilters) => {
 
   if (filters.operatorEmail) query.operatorEmail = filters.operatorEmail;
 
+  const sortSpec: Record<string, Record<string, 1 | -1>> = {
+    newest: { createdAt: -1 },
+    oldest: { createdAt: 1 },
+    price_asc: { pricePerKg: 1 },
+    price_desc: { pricePerKg: -1 },
+    harvest_soon: { harvestDate: 1 },
+  };
+  const sort = sortSpec[filters.sort ?? "newest"] ?? sortSpec.newest;
+
   const { page, limit, skip } = parsePagination(filters);
   const [items, total] = await Promise.all([
-    batchCollection.find(query).sort({ createdAt: -1 }).skip(skip).limit(limit).toArray(),
+    batchCollection.find(query).sort(sort).skip(skip).limit(limit).toArray(),
     batchCollection.countDocuments(query),
   ]);
 
@@ -287,8 +293,11 @@ const updateBatch = async (id: string, payload: BatchPayload, actor: AuthUser) =
   if (payload.totalKg !== undefined) {
     nextTotalKg = asNumber(payload.totalKg, "Total kg", { min: 1, integer: true });
     const booked = Math.max(0, existing.totalKg - existing.availableKg);
+    if (nextTotalKg < booked) {
+      throw new AppError(400, `Total kg cannot be lower than the ${booked} kg already sold.`);
+    }
     update.totalKg = nextTotalKg;
-    update.availableKg = Math.max(0, nextTotalKg - booked);
+    update.availableKg = nextTotalKg - booked;
   }
   if (payload.pricePerKg !== undefined) {
     update.pricePerKg = asNumber(payload.pricePerKg, "Price per kg", { min: 1 });

@@ -59,11 +59,21 @@ export const handleSuccess = async (req: Request, res: Response) => {
       status: "VALID",
     });
     if (!result.ok) {
+      const reason = "reason" in result ? result.reason : undefined;
+      if (reason === "sold_out") {
+        // VALID payment arrived after another buyer took the last kg: the order
+        // is cancelled with refund_pending, so show the success page with notice.
+        clientRedirect(req, res, "success", {
+          notice: "sold_out",
+          orderId: String(result.order?._id ?? ""),
+          tranId: field(req.body?.tran_id ?? req.body?.tranId),
+        });
+        return;
+      }
       clientRedirect(req, res, "fail", {
         error:
-          ("reason" in result && typeof result.reason === "string"
-            ? result.reason
-            : undefined) || "Payment could not be validated.",
+          (typeof reason === "string" ? reason : undefined) ||
+          "Payment could not be validated.",
         orderId: String(result.order?._id ?? ""),
         tranId: field(req.body?.tran_id ?? req.body?.tranId),
       });

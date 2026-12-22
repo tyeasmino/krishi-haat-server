@@ -22,6 +22,7 @@ export const listBatches = asyncHandler(async (req: Request, res: Response) => {
     crop: stringQuery(req.query.crop),
     category: stringQuery(req.query.category),
     search: stringQuery(req.query.search),
+    sort: stringQuery(req.query.sort),
     operatorEmail: stringQuery(req.query.operatorEmail),
     includeAll: all && isAdmin,
     page: req.query.page,

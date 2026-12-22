@@ -1,4 +1,5 @@
 import { ObjectId } from "mongodb";
+import { db } from "../../config/db.ts";
 import { AppError } from "../../middlewares/errorHandler.ts";
 import { CROP_CATEGORIES, cropCollection, type Crop, type CropCategory } from "./crop.model.ts";
 
@@ -127,6 +128,10 @@ const deleteCrop = async (id: string) => {
   const _id = toObjectId(id);
   const existing = await cropCollection.findOne({ _id });
   if (!existing) throw new AppError(404, "Crop not found.");
+  const usedInBatches = await db.collection("batches").countDocuments({ cropId: _id }, { limit: 1 });
+  if (usedInBatches > 0) {
+    throw new AppError(400, "This crop is used by a harvest batch. Make it inactive instead of deleting it.");
+  }
   await cropCollection.deleteOne({ _id });
   return existing;
 };

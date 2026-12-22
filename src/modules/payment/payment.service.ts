@@ -1,6 +1,21 @@
 import { randomUUID } from "node:crypto";
+import { createRequire } from "node:module";
 import { ObjectId } from "mongodb";
-import SSLCommerzPayment from "sslcommerz-lts";
+
+// sslcommerz-lts is CommonJS with no type declarations. Load it via
+// createRequire so CI builders (Vercel) never fail with TS7016 on a static
+// untyped import; ambient types still live in src/types/sslcommerz-lts.d.ts.
+const require = createRequire(import.meta.url);
+type SslResponse = Record<string, unknown>;
+type SslPaymentClient = new (
+  storeId: string,
+  storePassword: string,
+  isLive?: boolean,
+) => {
+  init(data: Record<string, string | number | boolean | undefined>): Promise<SslResponse>;
+  validate(data: { val_id: string }): Promise<SslResponse>;
+};
+const SSLCommerzPayment = require("sslcommerz-lts") as SslPaymentClient;
 import { db } from "../../config/db.ts";
 import type { AuthUser } from "../../middlewares/auth.ts";
 import { AppError } from "../../middlewares/errorHandler.ts";
@@ -21,8 +36,6 @@ import {
   type Payment,
   type PaymentStatus,
 } from "./payment.model.ts";
-
-type SslResponse = Record<string, unknown>;
 
 const asString = (value: unknown, fallback = "") =>
   typeof value === "string" && value.trim() ? value.trim() : fallback;
