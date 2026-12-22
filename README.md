@@ -6,7 +6,7 @@ BetterAuth's MongoDB adapter, SSLCommerz sandbox payments and Google Gemini AI.
 
 ## Live URL
 
-- Server: `https://krishi-haat-server.vercel.app` (set `WEB_ORIGIN` to the deployed client URL)
+- Server: `https://krishi-haat-server-five.vercel.app` (set `WEB_ORIGIN` to the deployed client URL)
 - Local dev: `http://localhost:5000`
 
 ## Environment
@@ -33,9 +33,10 @@ Copy `.env.example` to `.env` and fill in MongoDB, BetterAuth, SSLCommerz and Ge
 
 ## Deployment (Vercel)
 
-`vercel.json` builds `dist/vercel.js` (from `npm run build`) as a `@vercel/node` function and
-routes all requests to it. `src/vercel.ts` caches the MongoDB connection across warm invocations.
-Set `WEB_ORIGIN` to your deployed frontend URL so CORS, BetterAuth cookies and SSLCommerz
+Vercel auto-detects Express from `src/app.ts` (`export default app`) — no `vercel.json` or
+custom build command is needed. `src/app.ts` caches the MongoDB connection across warm
+invocations. Set `VERCEL_URL` (automatic) or `BETTER_AUTH_URL` to the deployed server origin,
+and `WEB_ORIGIN` to your deployed frontend URL so CORS, BetterAuth cookies and SSLCommerz
 success/fail/cancel redirects all target the live client.
 
 ## Seed data & demo accounts

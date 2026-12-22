@@ -1,6 +1,7 @@
 import { toNodeHandler } from "better-auth/node";
 import cors from "cors";
 import express, { type Express, type Request, type Response } from "express";
+import { connectToMongoDB } from "./config/db.ts";
 import { getAllowedOrigins } from "./config/origins.ts";
 import { attachAuthUser } from "./middlewares/auth.ts";
 import { errorHandler, notFound } from "./middlewares/errorHandler.ts";
@@ -28,6 +29,24 @@ app.use(
   }),
 );
 
+// Serverless invocations do not run src/server.ts, so connect MongoDB lazily
+// and reuse the connection across warm Vercel function instances.
+let dbConnection: Promise<unknown> | null = null;
+app.use(async (_req, _res, next) => {
+  try {
+    if (!dbConnection) {
+      dbConnection = connectToMongoDB().catch((error) => {
+        dbConnection = null;
+        throw error;
+      });
+    }
+    await dbConnection;
+    next();
+  } catch (error) {
+    next(error);
+  }
+});
+
 // Mount BetterAuth BEFORE express.json() so its handler can read the raw body.
 app.all("/api/auth/*splat", toNodeHandler(auth));
 
@@ -54,8 +73,9 @@ app.get("/health", (_req: Request, res: Response) => {
 app.use(notFound);
 app.use(errorHandler);
 
-// On Vercel the exported app is invoked by @vercel/node. Locally we still
-// start a listener so `npm start` behaves as before.
+// Vercel invokes the default export directly; locally we also start a listener
+// so `npm start` behaves as before.
+const port = process.env.PORT ?? 5000;
 if (process.env.VERCEL !== "1") {
   app.listen(port, () => {
     console.log(`Server is running at ${port}`);
