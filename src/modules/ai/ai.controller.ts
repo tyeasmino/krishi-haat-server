@@ -7,7 +7,7 @@ const send = (res: Response, answer: unknown) => {
 };
 
 export const chat = asyncHandler(async (req: Request, res: Response) => {
-  send(res, await aiService.chat(req.body?.message));
+  send(res, await aiService.chat(req.body?.message, req.body?.history));
 });
 
 export const writeDescription = asyncHandler(async (req: Request, res: Response) => {
