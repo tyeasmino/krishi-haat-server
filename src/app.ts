@@ -1,6 +1,6 @@
+import { toNodeHandler } from "better-auth/node";
 import cors from "cors";
 import express, { type Express, type Request, type Response } from "express";
-import { toNodeHandler } from "better-auth/node";
 import { getAllowedOrigins } from "./config/origins.ts";
 import { attachAuthUser } from "./middlewares/auth.ts";
 import { errorHandler, notFound } from "./middlewares/errorHandler.ts";
@@ -53,5 +53,13 @@ app.get("/health", (_req: Request, res: Response) => {
 
 app.use(notFound);
 app.use(errorHandler);
+
+// On Vercel the exported app is invoked by @vercel/node. Locally we still
+// start a listener so `npm start` behaves as before.
+if (process.env.VERCEL !== "1") {
+  app.listen(port, () => {
+    console.log(`Server is running at ${port}`);
+  });
+}
 
 export default app;
