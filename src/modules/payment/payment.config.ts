@@ -14,6 +14,9 @@ export const SSL_IS_LIVE =
   process.env.SSLCOMMERZ_ENV === "live" ||
   process.env.SSLCOMMERZ_STORE_IS_LIVE === "true";
 
+const vercelOrigin = process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : "";
+const isLocalUrl = (url: string) => /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?\/?$/.test(url);
+
 /** Browser-facing web app (success/fail/cancel pages). */
 const configuredWebUrl = clean(
   process.env.WEB_ORIGIN,
@@ -30,12 +33,16 @@ export const WEB_URL = (() => {
 })();
 
 /** Public API base used for SSLCommerz callbacks. Set this on deployment. */
+const configuredCallback = clean(
+  process.env.PAYMENT_CALLBACK_BASE_URL ?? process.env.BETTER_AUTH_URL ?? vercelOrigin,
+  "",
+);
 export const CALLBACK_BASE_URL = clean(
-  process.env.PAYMENT_CALLBACK_BASE_URL ??
-    process.env.BETTER_AUTH_URL ??
-    (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : ""),
+  vercelOrigin && (process.env.VERCEL === "1" || !configuredCallback || isLocalUrl(configuredCallback))
+    ? vercelOrigin
+    : configuredCallback,
   process.env.NODE_ENV === "production"
-    ? "https://krishi-haat-server.vercel.app"
+    ? "https://krishi-haat-server-five.vercel.app"
     : "http://localhost:5000",
 );
 

@@ -4,13 +4,19 @@ import { APIError } from "better-auth/api";
 import { client, db } from "../../config/db.ts";
 import { getAllowedOrigins } from "../../config/origins.ts";
 
+const vercelOrigin = process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : "";
+const configuredAuthUrl = process.env.BETTER_AUTH_URL ?? "";
+const isLocalUrl = (url: string) => /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?\/?$/.test(url);
+// On Vercel, always prefer the real deployment hostname over a localhost value
+// copied from local .env so session cookies and trusted origins stay valid.
 const authBaseURL =
-  process.env.BETTER_AUTH_URL ??
-  (process.env.VERCEL_URL
-    ? `https://${process.env.VERCEL_URL}`
-    : process.env.NODE_ENV === "production"
-      ? "https://krishi-haat-server.vercel.app"
-      : "http://localhost:5000");
+  vercelOrigin && (process.env.VERCEL === "1" || !configuredAuthUrl || isLocalUrl(configuredAuthUrl))
+    ? vercelOrigin
+    : configuredAuthUrl ||
+      vercelOrigin ||
+      (process.env.NODE_ENV === "production"
+        ? "https://krishi-haat-server-five.vercel.app"
+        : "http://localhost:5000");
 
 const BD_DISTRICTS = new Set([
   "Bagerhat","Bandarban","Barguna","Barishal","Bhola","Bogura","Brahmanbaria","Chandpur","Chapainawabganj","Chattogram","Chuadanga","Cox's Bazar","Cumilla","Dhaka","Dinajpur","Faridpur","Feni","Gaibandha","Gazipur","Gopalganj","Habiganj","Jamalpur","Jashore","Jhalokati","Jhenaidah","Joypurhat","Khagrachhari","Khulna","Kishoreganj","Kurigram","Kushtia","Lakshmipur","Lalmonirhat","Madaripur","Magura","Manikganj","Meherpur","Moulvibazar","Munshiganj","Mymensingh","Naogaon","Narail","Narayanganj","Narsingdi","Natore","Netrokona","Nilphamari","Noakhali","Pabna","Panchagarh","Patuakhali","Pirojpur","Rajbari","Rajshahi","Rangamati","Rangpur","Satkhira","Shariatpur","Sherpur","Sirajganj","Sunamganj","Sylhet","Tangail","Thakurgaon",
